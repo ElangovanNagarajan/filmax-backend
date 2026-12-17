@@ -1,4 +1,4 @@
-// TEMPORARY: can we read per-seat availability (blocked vs free)?
+// TEMPORARY: find the per-seat grid (available vs blocked/sold).
 import { withPage, shutdownBrowser } from '../src/browser.js';
 const SEAT_URL = 'https://in.bookmyshow.com/movies/chennai/seat-layout/ET00526290/PVPZ/41559/20261219';
 await withPage(async (page) => {
@@ -6,35 +6,51 @@ await withPage(async (page) => {
   page.on('response', async (r) => {
     const u = r.url();
     if (!/bookmyshow\.com\/api\//.test(u)) return;
-    try { api.push({ u, status: r.status(), body: (await r.text()).slice(0, 400) }); } catch {}
+    try { const t = await r.text(); api.push({ u, s: r.status(), len: t.length, t }); } catch {}
   });
   await page.goto('https://in.bookmyshow.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForTimeout(1500);
-  await page.goto(SEAT_URL, { waitUntil: 'networkidle', timeout: 60000 }).catch((e) => console.log('nav:', e.message.slice(0, 60)));
-  await page.waitForTimeout(6000);
-  console.log('url ->', page.url());
-  const body = await page.evaluate(() => document.body.innerText.slice(0, 500));
-  console.log('body:', body.replace(/\n/g, ' | '));
-  console.log('\n--- api calls seen ---');
-  for (const a of api) console.log(a.status, a.u.slice(0, 170), '\n   ', a.body.replace(/\s+/g, ' ').slice(0, 300));
+  await page.goto(SEAT_URL, { waitUntil: 'networkidle', timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(5000);
+  const before = api.length;
 
-  // Call the seat-layout API directly from the page (cookies + headers intact).
-  const direct = await page.evaluate(async () => {
-    const tries = [
-      '/api/movies-data/seatlayout/v1/primary?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ',
-      '/api/movies-data/seatlayout/v1/primary?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ&sessionId=41559',
-    ];
+  // "How many seats?" → pick 2, then Select Seats.
+  const clicked = await page.evaluate(() => {
+    const two = [...document.querySelectorAll('body *')].find((e) => !e.children.length && (e.textContent || '').trim() === '2');
+    if (two) { two.click(); return 'qty'; }
+    return 'no-qty';
+  });
+  await page.waitForTimeout(2500);
+  const clicked2 = await page.evaluate(() => {
+    const btn = [...document.querySelectorAll('body *')].find((e) => !e.children.length && /select seats?|continue|proceed/i.test((e.textContent || '').trim()));
+    if (btn) { btn.click(); return (btn.textContent || '').trim(); }
+    return 'no-btn';
+  });
+  await page.waitForTimeout(7000);
+  console.log('qty:', clicked, '| btn:', clicked2, '| url:', page.url());
+  console.log('body:', (await page.evaluate(() => document.body.innerText)).slice(0, 700).replace(/\n/g, ' | '));
+
+  console.log('\n--- api AFTER quantity ---');
+  for (const a of api.slice(before)) {
+    const seatish = /seatLayout|"seats"|rowDesc|seatStatus|"SeatsLayout"|availStatus/i.test(a.t);
+    console.log(`${a.s} len=${a.len} seatish=${seatish} ${a.u.slice(0, 190)}`);
+    if (seatish) console.log('   ', a.t.slice(0, 2500));
+  }
+  // Does the rendered DOM carry seat labels + state?
+  const dom = await page.evaluate(() => {
     const out = [];
-    for (const t of tries) {
-      try {
-        const r = await fetch(t, { headers: { accept: 'application/json' } });
-        const txt = await r.text();
-        out.push({ t, status: r.status, len: txt.length, head: txt.slice(0, 1200) });
-      } catch (e) { out.push({ t, err: e.message }); }
+    for (const el of document.querySelectorAll('body *')) {
+      if (el.children.length) continue;
+      const t = (el.textContent || '').trim();
+      if (!/^[A-Z]{1,2}[- ]?\d{1,3}$/.test(t)) continue;
+      const cs = getComputedStyle(el);
+      const p = el.parentElement;
+      out.push({ t, color: cs.color, bg: cs.backgroundColor, border: cs.borderColor, cls: (el.className || '').toString().slice(0, 40), pcls: (p?.className || '').toString().slice(0, 40), aria: el.getAttribute('aria-label') || p?.getAttribute('aria-label') || '' });
+      if (out.length > 25) break;
     }
     return out;
   });
-  console.log('\n--- direct API ---');
-  for (const d of direct) console.log(JSON.stringify(d).slice(0, 2000), '\n');
+  console.log('\n--- seat-looking DOM nodes ---');
+  console.log(JSON.stringify(dom, null, 1).slice(0, 2500));
 });
 await shutdownBrowser();
