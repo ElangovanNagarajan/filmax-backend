@@ -113,7 +113,12 @@ export function labelKey(s) {
 export function filterByLabels(sessions, wanted, labelOf) {
   const terms = (wanted || []).map((w) => String(w).trim()).filter(Boolean);
   if (!terms.length) return { kept: sessions, seen: [] };
-  const seen = [...new Set(sessions.map((s) => String(labelOf(s) || '').trim()).filter(Boolean))];
+  // For the "playing: ..." message, collapse repeated words — the format label
+  // is the event's dimension plus the show's attributes, which overlap
+  // ("IMAX 2D" + "IMAX" would otherwise read "IMAX 2D IMAX").
+  const seen = [...new Set(sessions
+    .map((s) => [...new Set(labelTokens(labelOf(s)))].join(' ').toUpperCase().trim())
+    .filter(Boolean))];
   const wantKeys = new Set(terms.map(labelKey));
   const exact = sessions.filter((s) => wantKeys.has(labelKey(labelOf(s))));
   if (exact.length) return { kept: exact, seen };
