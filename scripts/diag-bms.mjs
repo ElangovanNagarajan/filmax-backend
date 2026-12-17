@@ -1,56 +1,38 @@
-// TEMPORARY: find the per-seat grid (available vs blocked/sold).
+// TEMPORARY: dump the seatlayout API fully + try grid endpoints.
 import { withPage, shutdownBrowser } from '../src/browser.js';
 const SEAT_URL = 'https://in.bookmyshow.com/movies/chennai/seat-layout/ET00526290/PVPZ/41559/20261219';
 await withPage(async (page) => {
-  const api = [];
-  page.on('response', async (r) => {
-    const u = r.url();
-    if (!/bookmyshow\.com\/api\//.test(u)) return;
-    try { const t = await r.text(); api.push({ u, s: r.status(), len: t.length, t }); } catch {}
-  });
   await page.goto('https://in.bookmyshow.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForTimeout(1500);
   await page.goto(SEAT_URL, { waitUntil: 'networkidle', timeout: 60000 }).catch(() => {});
   await page.waitForTimeout(5000);
-  const before = api.length;
 
-  // "How many seats?" → pick 2, then Select Seats.
-  const clicked = await page.evaluate(() => {
-    const two = [...document.querySelectorAll('body *')].find((e) => !e.children.length && (e.textContent || '').trim() === '2');
-    if (two) { two.click(); return 'qty'; }
-    return 'no-qty';
+  const full = await page.evaluate(async () => {
+    const r = await fetch('/api/movies-data/seatlayout/v1/primary?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ', { headers: { accept: 'application/json' } });
+    return await r.text();
   });
-  await page.waitForTimeout(2500);
-  const clicked2 = await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('body *')].find((e) => !e.children.length && /select seats?|continue|proceed/i.test((e.textContent || '').trim()));
-    if (btn) { btn.click(); return (btn.textContent || '').trim(); }
-    return 'no-btn';
-  });
-  await page.waitForTimeout(7000);
-  console.log('qty:', clicked, '| btn:', clicked2, '| url:', page.url());
-  console.log('body:', (await page.evaluate(() => document.body.innerText)).slice(0, 700).replace(/\n/g, ' | '));
+  console.log('=== primary full (', full.length, ') ===');
+  console.log(full);
 
-  console.log('\n--- api AFTER quantity ---');
-  for (const a of api.slice(before)) {
-    const seatish = /seatLayout|"seats"|rowDesc|seatStatus|"SeatsLayout"|availStatus/i.test(a.t);
-    console.log(`${a.s} len=${a.len} seatish=${seatish} ${a.u.slice(0, 190)}`);
-    if (seatish) console.log('   ', a.t.slice(0, 2500));
-  }
-  // Does the rendered DOM carry seat labels + state?
-  const dom = await page.evaluate(() => {
+  const cands = [
+    '/api/movies-data/seatlayout/v1/secondary?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ&sessionId=41559',
+    '/api/movies-data/seatlayout/v2/primary?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ&sessionId=41559',
+    '/api/movies-data/seatlayout/v1/seats?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ&sessionId=41559',
+    '/api/movies-data/seatlayout/v1/primary?eventCode=ET00526290&dateCode=20261219&regionCode=CHEN&venueCode=PVPZ&sessionId=41559&fullSeatLayout=true',
+    '/serv/getData?cmd=GETSEATLAYOUT&venueCode=PVPZ&sessionId=41559&eventCode=ET00526290&dateCode=20261219&regionCode=CHEN',
+  ];
+  console.log('\n=== candidates ===');
+  const res = await page.evaluate(async (cands) => {
     const out = [];
-    for (const el of document.querySelectorAll('body *')) {
-      if (el.children.length) continue;
-      const t = (el.textContent || '').trim();
-      if (!/^[A-Z]{1,2}[- ]?\d{1,3}$/.test(t)) continue;
-      const cs = getComputedStyle(el);
-      const p = el.parentElement;
-      out.push({ t, color: cs.color, bg: cs.backgroundColor, border: cs.borderColor, cls: (el.className || '').toString().slice(0, 40), pcls: (p?.className || '').toString().slice(0, 40), aria: el.getAttribute('aria-label') || p?.getAttribute('aria-label') || '' });
-      if (out.length > 25) break;
+    for (const c of cands) {
+      try {
+        const r = await fetch(c, { headers: { accept: 'application/json' } });
+        const t = await r.text();
+        out.push({ c, s: r.status, len: t.length, grid: /seatStatus|rowDesc|"seats"|SeatLayout|AVAIL/i.test(t), head: t.slice(0, 900) });
+      } catch (e) { out.push({ c, err: e.message }); }
     }
     return out;
-  });
-  console.log('\n--- seat-looking DOM nodes ---');
-  console.log(JSON.stringify(dom, null, 1).slice(0, 2500));
+  }, cands);
+  for (const r of res) console.log(`\n${r.s} len=${r.len} grid=${r.grid} ${r.c}\n   ${(r.head || r.err || '').slice(0, 900)}`);
 });
 await shutdownBrowser();
