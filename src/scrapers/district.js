@@ -177,6 +177,16 @@ function extractSessions(nextData) {
         seatStatus: status,
         soldOut,
         tier: tierFromAvail(avail, total, status),
+        // Per-price-category seat counts. district publishes real numbers here
+        // (BookMyShow only publishes a bucket), so when a theater releases a
+        // held block the count jumps and we can say so.
+        categories: (s.areas || []).map((a) => ({
+          name: String(a.label || a.description || ''),
+          price: String(a.price ?? ''),
+          avail: typeof a.sAvail === 'number' ? a.sAvail : null,
+          total: typeof a.sTotal === 'number' ? a.sTotal : null,
+          seatStatus: String(a.seatStatus || ''),
+        })).filter((a) => a.name),
         encSessionId,
         source: 'district',
       });

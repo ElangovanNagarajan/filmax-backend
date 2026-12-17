@@ -3,6 +3,7 @@ import { checkDistrict } from './scrapers/district.js';
 import { getEventCode, saveEventCode } from './event-codes.js';
 import { resolveBmsSeatUrl } from './scrapers/bms_seat_resolver.js';
 import { normalizeSubtitle } from './scrapers/show-labels.js';
+import { filterByLabels } from './scrapers/match.js';
 
 function movieSlug(movie) {
   return movie.toLowerCase().replace(/^(the|a|an)\s+/i, '').replace(/[^a-z0-9]+/g, '-');
@@ -142,6 +143,49 @@ function fillMissingLabels(sessions) {
   return sessions;
 }
 
+// Did seats open up in a show we already knew about?
+//
+// What we can and cannot see: BookMyShow encrypts its per-seat response and
+// district's seat map needs a logged-in session, so NOTHING here knows whether
+// seat H14 specifically is free. What both sites DO publish per show is
+// availability at price-category level — district with real counts ("ELITE
+// 183/205"), BookMyShow with a bucket. When a theater releases a block it has
+// been holding back, that is exactly what moves: a category appears, or stops
+// being sold out, or its count jumps. Single cancellations move it by one or
+// two seats, so a jump has to clear a floor before it counts as news.
+const RELEASE_MIN_SEATS = 10;
+
+export function seatsReleased(prior, now) {
+  if (!prior) return null;                    // first sighting is "new show", not "released"
+  const news = [];
+  if (prior.soldOut && !now.soldOut) news.push('back on sale');
+
+  const jump = (a, b, total) => {
+    if (typeof a !== 'number' || typeof b !== 'number') return 0;
+    const floor = Math.max(RELEASE_MIN_SEATS, Math.round((total || 0) * 0.05));
+    return b - a >= floor ? b - a : 0;
+  };
+  const catNews = [];
+  const before = new Map((prior.categories || []).map((c) => [c.name.toUpperCase(), c]));
+  for (const c of now.categories || []) {
+    const was = before.get(c.name.toUpperCase());
+    if (!was) { catNews.push(`${c.name} opened`); continue; }
+    if (/sold out/i.test(was.seatStatus || '') && !/sold out/i.test(c.seatStatus || '')) { catNews.push(`${c.name} back on sale`); continue; }
+    // BookMyShow publishes a bucket, not a count: "0" means sold out there.
+    if (was.availStatus === '0' && c.availStatus && c.availStatus !== '0') { catNews.push(`${c.name} back on sale`); continue; }
+    const n = jump(was.avail, c.avail, c.total);
+    if (n) catNews.push(`${c.name} +${n}`);
+  }
+  // Prefer the per-category detail; the whole-show count is the same news said
+  // less usefully ("+120 seats, ELITE +120" is one release, not two).
+  if (catNews.length) news.push(...catNews);
+  else {
+    const whole = jump(prior.avail, now.avail, now.total || prior.total);
+    if (whole) news.push(`+${whole} seats`);
+  }
+  return news.length ? news.join(', ') : null;
+}
+
 function formatAlert(movie, theater, alertable) {
   const uniqueDates = [...new Set(alertable.map((s) => s.date))].sort();
   const dateParts = uniqueDates.map((d) => {
@@ -197,7 +241,19 @@ export async function checkWatch(watch) {
       : res.degraded ? { state: 'degraded', reason: res.degraded } : { state: 'ok' };
   }
 
-  const allCurrent = fillMissingLabels(deduplicateSessions(rawSessions, multiTheater));
+  const merged = fillMissingLabels(deduplicateSessions(rawSessions, multiTheater));
+
+  // Format / language filters. Both are free text the user typed, matched
+  // open-endedly (see match.js) so a format that doesn't exist yet works the
+  // day a theater starts selling it. A show's format can be named on the event
+  // ("IMAX 2D") or only on the show ("IMAX" in its attributes), so match both.
+  const fmt = filterByLabels(merged, watch.formats, (x) => [x.format, x.attributes].filter(Boolean).join(' '));
+  const lang = filterByLabels(fmt.kept, watch.languages, (x) => x.language);
+  const allCurrent = lang.kept;
+  // What the theater IS showing, for the card when a filter matched nothing.
+  const filteredOut = merged.length - allCurrent.length;
+  const seenFormats = fmt.seen;
+  const seenLanguages = lang.seen;
   // NOTE: `now` is only used for alert/lastSeen bookkeeping. `lastChecked` is
   // stamped at the very END of the pass (see below) — stamping it here would
   // make the app say "3m ago" the instant a 3-minute check finished, because
@@ -226,6 +282,12 @@ export async function checkWatch(watch) {
     status = priorSessions.length
       ? `last known: ${priorSessions.length} show${priorSessions.length === 1 ? '' : 's'} · ${reasons.join(' · ')}`
       : (reasons.join(' · ') || 'Retrying…');
+  } else if (allCurrent.length === 0 && filteredOut > 0) {
+    // Shows exist but every one was filtered out. Say what IS on, or the user
+    // cannot tell a too-narrow filter from an unopened booking.
+    const want = [...(watch.formats || []), ...(watch.languages || [])].join('/');
+    const have = [...new Set([...seenFormats, ...seenLanguages])].slice(0, 4).join(', ');
+    status = `No ${want || 'matching'} shows${have ? ` · playing: ${have}` : ''}`;
   } else if (allCurrent.length === 0) {
     // Keep the reasons. A bare "No shows yet" used to hide "theater not found"
     // and "movie not listed", so a misspelt watch looked like an unopened one.
@@ -238,15 +300,17 @@ export async function checkWatch(watch) {
     if (reasons.length) status += ` · ${reasons.join(' · ')}`;
   }
 
-  // Every tap must open BookMyShow, never district.in. A show that only
-  // district reported (BookMyShow failed this pass, or lists it later) gets the
-  // BookMyShow cinema for the same theater; its district link is dropped.
+  // Taps prefer BookMyShow. A show that only district reported (BookMyShow
+  // failed this pass, or lists it 5-10 min later) is pointed at the same
+  // theater on BookMyShow when we know it. Its district seat link is KEPT as
+  // `districtUrl` — the app falls back to it only when there is no BookMyShow
+  // target at all, which is better than a dead button.
   for (const s of allCurrent) {
+    if (s.bookUrl && /district\.in/.test(s.bookUrl)) { s.districtUrl = s.bookUrl; s.bookUrl = ''; }
     if (s.bmsCinemaCode) continue;
     const c = await lookupBmsCinema(watch.city || 'chennai', s.watchTheater || s.theater).catch(() => null);
     if (c) Object.assign(s, { bmsCinemaCity: c.city, bmsCinemaSlug: c.slug, bmsCinemaCode: c.cinemaCode,
       bookUrl: `https://in.bookmyshow.com/cinemas/${c.city}/${c.slug}/buytickets/${c.cinemaCode}/${String(s.date).replace(/-/g, '')}` });
-    else s.bookUrl = '';
   }
 
   // Carry forward already-resolved seat URLs from the previous check so we
@@ -313,6 +377,18 @@ export async function checkWatch(watch) {
   if (movieUrl) patch.bmsMovieUrl = movieUrl;
   if (allCurrent.length) patch.lastSeen = now;
 
+  // Seat-release alerts for shows we already knew about. Skipped when the user
+  // turns them off, and never for a show in the past.
+  const releases = [];
+  if (watch.seatAlerts !== false) {
+    for (const cur of allCurrent) {
+      if (!seenSet.has(cur.sid)) continue;                // brand new -> the new-show alert covers it
+      const was = priorBySid.get(cur.sid);
+      const what = seatsReleased(was, cur);
+      if (what) releases.push({ session: cur, what });
+    }
+  }
+
   let alert = null;
   if (newSessions.length) {
     patch.seenSids = [...seenSet, ...newSessions.map((s) => s.sid)];
@@ -324,6 +400,20 @@ export async function checkWatch(watch) {
     }
   }
   if (allCurrent.length) patch.seenSids = (patch.seenSids || watch.seenSids || []).filter((sid) => currentSidSet.has(sid));
+
+  // A new show is the bigger news, so it wins the single alert slot; the
+  // release then rides along in the next pass if it still holds.
+  if (!alert && releases.length) {
+    const r = releases[0];
+    const when = `${r.session.date} ${r.session.time}`;
+    const note = watch.seatNote ? ` — check ${watch.seatNote}` : '';
+    alert = {
+      body: `${watch.movie} [${r.session.watchTheater || r.session.theater}] - ${when} - Seats released: ${r.what}${note}`,
+      url: r.session.resolvedSeatUrl || r.session.bookUrl || r.session.districtUrl || moviePageUrl || 'https://in.bookmyshow.com/',
+      count: releases.length,
+    };
+    patch.lastRelease = { at: now, what: r.what, when };
+  }
 
   return { patch, alert, siteHealth };
 }

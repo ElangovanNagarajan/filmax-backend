@@ -111,6 +111,19 @@ export function readShowsFromState() {
           showDateTime: String(t.ShowDateTime || ''),
           sessionId: String(t.SessionId),
           availStatus: String(t.AvailStatus ?? ''),
+          // Screen attributes ("IMAX", "4K RGB", "DOLBY") sit on the show, not
+          // the event — a format filter has to see both.
+          attributes: String(t.Attributes || ''),
+          // Price categories (ELITE, GOLD, RECLINER...). BookMyShow publishes a
+          // per-category availability bucket but NOT per-seat status (that
+          // response is encrypted), so this is the finest grain we can read:
+          // a category appearing, or flipping off sold-out, is how a released
+          // block of seats shows up here.
+          categories: (t.Categories || []).map((c) => ({
+            name: String(c.PriceDesc || c.priceDesc || ''),
+            price: String(c.CurPrice || c.curPrice || ''),
+            availStatus: String(c.AvailStatus ?? c.availStatus ?? ''),
+          })).filter((c) => c.name),
         });
       }
       return;

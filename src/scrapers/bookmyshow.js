@@ -363,6 +363,11 @@ export async function checkBMS({ movie, city, theaters = [], dateFrom, dateTo })
                 sid: `bms:${cinema.cinemaCode}:${d}:${r.time}`,
                 cid: cinema.cinemaCode, theater: cinema.displayName, movieTitle: r.movieTitle, date: d, time: r.time,
                 display: `${d} ${r.time}`, format, language, subtitle,
+                // Raw, unnormalised screen attributes ("IMAX", "4K RGB") kept
+                // alongside the format so an open-ended format filter can see
+                // a label BookMyShow only puts on the show, not the event.
+                attributes: r.attributes || '',
+                categories: r.categories || [],
                 avail: null, total: null, seatStatus: seatStatusLabel, soldOut: tier === 'sold-out', tier,
                 bookUrl, resolvedSeatUrl, source: 'bms', watchTheater: cinema.watchTheater, bmsCinemaCity: cinema.city, bmsCinemaSlug: cinema.slug, bmsCinemaCode: cinema.cinemaCode,
               });
