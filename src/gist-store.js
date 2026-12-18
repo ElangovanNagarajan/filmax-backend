@@ -110,6 +110,16 @@ export async function getControl() {
 export async function saveControl(control) {
   await writeFiles({ 'control.json': control });
 }
+// Seat-map pictures live in their OWN file: they are ~90 KB of base64 and the
+// app polls watches/state constantly. Keeping them out of state.json means a
+// routine poll stays small, and only the snapshot viewer pays for the image.
+export async function getSnapshot() {
+  return await readFile('snapshot.json', {});
+}
+export async function saveSnapshot(snap) {
+  await writeFiles({ 'snapshot.json': snap });
+}
+
 export function gistConfigured() {
   return Boolean(GIST_ID && TOKEN);
 }

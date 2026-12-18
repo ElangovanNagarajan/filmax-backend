@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { checkWatch } from './check-core.js';
-import { getWatches, getState, saveState, getControl, saveControl, takeAccessFailure } from './gist-store.js';
+import { getWatches, getState, saveState, getControl, saveControl, saveSnapshot, takeAccessFailure } from './gist-store.js';
+import { captureSeatMap } from './scrapers/seat-shot.js';
 import { sendAlert, sendTestMessage } from './telegram.js';
 import { shutdownBrowser } from './browser.js';
 
@@ -197,6 +198,40 @@ async function serveTelegramTest() {
   return true;
 }
 
+// Seat-view requests. The app writes control.json.snapshot when the user taps
+// a show; we fetch that one page once and publish the picture. Strictly
+// on-demand — nothing here runs on a timer, and seat-shot.js refuses to fetch
+// faster than a person would. See the block note in that file for why.
+let lastServedSnapshotTs = 0;
+async function serveSnapshot() {
+  const control = await getControl();
+  const req = control.snapshot;
+  if (!req || !req.ts || req.ts === lastServedSnapshotTs) return;
+  lastServedSnapshotTs = req.ts;
+  console.log(`[runner] seat view requested: ${req.label || req.seatUrl}`);
+
+  const res = await captureSeatMap(req.seatUrl);
+  await saveSnapshot({
+    ts: req.ts,
+    watchId: req.watchId || '',
+    sid: req.sid || '',
+    label: req.label || '',
+    at: res.at || new Date().toISOString(),
+    cached: Boolean(res.cached),
+    note: res.note || '',
+    error: res.error || '',
+    image: res.image || '',
+  }).catch((e) => console.error('[runner] snapshot write failed:', e.message));
+  console.log(`[runner] seat view ${res.error ? 'failed: ' + res.error : (res.cached ? 'served from cache' : 'captured')}`);
+
+  // Clear the request (read-modify-write so we don't clobber master/checkNow).
+  const fresh = await getControl();
+  if (fresh.snapshot && fresh.snapshot.ts === req.ts) {
+    const { snapshot, ...rest } = fresh;
+    await saveControl(rest);
+  }
+}
+
 // If the app has posted a fresh checkNow request, run it immediately and clear
 // it from control.json. Returns true if a manual check ran.
 async function serveManualCheck() {
@@ -222,6 +257,7 @@ async function main() {
   try {
     const c = await getControl();
     lastServedCheckTs = c.checkNow?.ts || 0;
+    lastServedSnapshotTs = c.snapshot?.ts || 0;
     lastServedTestTs = c.testTelegram?.ts || 0;
   } catch { /* ignore */ }
 
@@ -263,6 +299,7 @@ async function main() {
       wait -= step;
       try { await serveManualCheck(); } catch (e) { console.error('[runner] manual check error:', e.message); }
       try { await serveTelegramTest(); } catch (e) { console.error('[runner] telegram test error:', e.message); }
+      try { await serveSnapshot(); } catch (e) { console.error('[runner] seat view error:', e.message); }
     }
   }
   await shutdownBrowser();
