@@ -29,7 +29,8 @@ await withPage(async (page) => {
       if (!r.width || !r.height) continue;
       // Overlaps the map and is stacked over it -> it is covering seats.
       const overlaps = r.right > cr.left && r.left < cr.right && r.bottom > cr.top && r.top < cr.bottom;
-      if (overlaps && r.width * r.height > cr.width * cr.height * 0.05) { el.style.display = 'none'; n++; }
+      if (overlaps && r.width * r.height > cr.width * cr.height * 0.05) { el.style.display = 'none'; n++;
+        (window.__hidden ||= []).push(`${el.tagName}.${(el.className || '').toString().slice(0, 24)} ${Math.round(r.width)}x${Math.round(r.height)}`); }
     }
     // Undim anything the backdrop faded (the map is drawn at reduced opacity
     // while the sheet is up).
@@ -40,12 +41,24 @@ await withPage(async (page) => {
   console.log('overlays hidden:', removed);
   console.log('body now:', (await page.evaluate(() => document.body.innerText)).slice(0, 160).replace(/\n/g, ' | '));
 
+  console.log('hidden detail:', JSON.stringify(await page.evaluate(() => window.__hidden || [])));
+  console.log('row letters still shown:', await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('body *')) {
+      if (el.children.length) continue;
+      const t = (el.textContent || '').trim();
+      if (!/^[A-O]$/.test(t)) continue;
+      const cs = getComputedStyle(el);
+      out.push(`${t}:${cs.display !== 'none' && parseFloat(cs.opacity || '1') > 0.3 ? 'visible' : 'HIDDEN'}`);
+    }
+    return out.join(' ');
+  }));
   const box = await page.evaluate(() => {
     const c = [...document.querySelectorAll('canvas')].map((x) => x.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height)[0];
     return c ? { x: Math.max(0, c.x), y: Math.max(0, c.y), width: Math.min(c.width, innerWidth), height: Math.min(c.height, innerHeight) } : null;
   });
   console.log('canvas box:', JSON.stringify(box));
-  await page.screenshot({ path: 'seat.png', type: 'jpeg', quality: 72, clip: box || undefined });
+  await page.screenshot({ path: 'seat.png', type: 'jpeg', quality: 68 });
   const st = await fs.stat('seat.png');
   console.log('jpeg bytes:', st.size);
 });
