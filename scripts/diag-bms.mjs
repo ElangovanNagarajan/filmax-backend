@@ -13,16 +13,18 @@ await withPage(async (page) => {
   // "How many seats?" sheet and its dimming backdrop. Nothing is bypassed —
   // the map underneath is already rendered and needs no login.
   const removed = await page.evaluate(() => {
-    const canvas = [...document.querySelectorAll('canvas')]
-      .sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height
-        - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
+    const canvases = [...document.querySelectorAll('canvas')];
+    const canvas = canvases.sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height
+      - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
     if (!canvas) return -1;
+    // The map is drawn across SEVERAL stacked canvases — one holds the seats,
+    // another the row letters. Hiding any of them loses part of the picture.
     const keep = new Set();
-    for (let el = canvas; el; el = el.parentElement) keep.add(el);   // never hide the map or its ancestors
+    for (const c of canvases) for (let el = c; el; el = el.parentElement) keep.add(el);
     const cr = canvas.getBoundingClientRect();
     let n = 0;
     for (const el of document.querySelectorAll('body *')) {
-      if (keep.has(el) || el.contains(canvas)) continue;
+      if (keep.has(el) || el.tagName === 'CANVAS' || el.querySelector('canvas')) continue;
       const cs = getComputedStyle(el);
       if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
       const r = el.getBoundingClientRect();
