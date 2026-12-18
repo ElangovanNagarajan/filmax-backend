@@ -13,22 +13,27 @@ await withPage(async (page) => {
   // "How many seats?" sheet and its dimming backdrop. Nothing is bypassed —
   // the map underneath is already rendered and needs no login.
   const removed = await page.evaluate(() => {
+    const canvas = [...document.querySelectorAll('canvas')]
+      .sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height
+        - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
+    if (!canvas) return -1;
+    const keep = new Set();
+    for (let el = canvas; el; el = el.parentElement) keep.add(el);   // never hide the map or its ancestors
+    const cr = canvas.getBoundingClientRect();
     let n = 0;
-    const vw = innerWidth, vh = innerHeight;
     for (const el of document.querySelectorAll('body *')) {
+      if (keep.has(el) || el.contains(canvas)) continue;
       const cs = getComputedStyle(el);
       if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
       const r = el.getBoundingClientRect();
-      const coversMiddle = r.width > vw * 0.25 && r.height > vh * 0.15 && r.top < vh * 0.75 && r.bottom > vh * 0.25;
-      const isBackdrop = r.width > vw * 0.9 && r.height > vh * 0.9 && Number(cs.zIndex || 0) > 0;
-      if (el.querySelector('canvas')) continue;            // never the map itself
-      if (coversMiddle || isBackdrop) { el.style.display = 'none'; n++; }
+      if (!r.width || !r.height) continue;
+      // Overlaps the map and is stacked over it -> it is covering seats.
+      const overlaps = r.right > cr.left && r.left < cr.right && r.bottom > cr.top && r.top < cr.bottom;
+      if (overlaps && r.width * r.height > cr.width * cr.height * 0.05) { el.style.display = 'none'; n++; }
     }
-    // Undim whatever the backdrop faded.
-    for (const el of document.querySelectorAll('body *')) {
-      const o = parseFloat(getComputedStyle(el).opacity || '1');
-      if (o > 0 && o < 1) el.style.opacity = '1';
-    }
+    // Undim anything the backdrop faded (the map is drawn at reduced opacity
+    // while the sheet is up).
+    for (let el = canvas; el && el !== document.body; el = el.parentElement) el.style.opacity = '1';
     return n;
   });
   await page.waitForTimeout(800);
