@@ -96,8 +96,12 @@ export function labelMatches(siteLabel, typed) {
     || (w.length >= 5 && t.length >= 5 && withinOneEdit(w, t))));
 }
 
+// Dedupe the words: the label we match against is the event's dimension plus
+// the show's attributes, which overlap ("IMAX 2D" + "IMAX"). Without this,
+// typing "imax 2d" could never be an EXACT match for an IMAX 2D show, and the
+// documented "an exact name wins" rule would quietly not hold.
 export function labelKey(s) {
-  return labelTokens(s).join(' ');
+  return [...new Set(labelTokens(s))].join(' ');
 }
 
 /**
