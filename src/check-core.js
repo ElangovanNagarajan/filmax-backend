@@ -406,7 +406,7 @@ export async function checkWatch(watch) {
   if (!alert && releases.length) {
     const r = releases[0];
     const when = `${r.session.date} ${r.session.time}`;
-    const note = watch.seatNote ? ` — check ${watch.seatNote}` : '';
+    const note = watch.seatNote ? ` — NOTE: ${watch.seatNote}` : '';
     alert = {
       body: `${watch.movie} [${r.session.watchTheater || r.session.theater}] - ${when} - Seats released: ${r.what}${note}`,
       url: r.session.resolvedSeatUrl || r.session.bookUrl || r.session.districtUrl || moviePageUrl || 'https://in.bookmyshow.com/',
