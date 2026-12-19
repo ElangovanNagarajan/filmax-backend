@@ -138,13 +138,27 @@ async function resolveCinemaUrls(page, movieEventCode, city, theaters, dates) {
     try {
       await page.goto(url, { waitUntil: 'networkidle', timeout: 45000 }).catch(() => {});
       await page.waitForTimeout(3000);
+      // The cinema list is lazy-loaded: the first paint carries about a dozen
+      // venues and the rest arrive on scroll. Reading without scrolling is why
+      // "XB Mall" came back not-found while BookMyShow was selling it.
+      for (let i = 0; i < 6; i++) {
+        const before = await page.evaluate(() => document.querySelectorAll('a[href*="/cinemas/"]').length);
+        await page.evaluate(() => window.scrollBy(0, document.body.scrollHeight));
+        await page.waitForTimeout(1200);
+        const after = await page.evaluate(() => document.querySelectorAll('a[href*="/cinemas/"]').length);
+        if (after === before) break;      // nothing new arrived — the list is complete
+      }
       const links = await page.evaluate(() => [...document.querySelectorAll('a[href*="/cinemas/"]')]
         .map((a) => ({ href: a.href, text: (a.innerText || '').trim().split('\n')[0] })));
       for (const t of pending) {
         if (result[t]) continue;
         const candidates = [];
         for (const l of links) {
-          const m = l.href.match(/\/cinemas\/([a-z-]+)\/([a-z0-9-]+)\/buytickets\/([A-Z0-9]+)/);
+          // Two shapes in the wild: the booking link for a cinema showing this
+          // movie (.../buytickets/<CODE>/<date>) and the plain cinema link
+          // (.../<slug>/<CODE>). Only accepting the first ignored most of the
+          // page — including every venue on the all-cinemas fallback list.
+          const m = l.href.match(/\/cinemas\/([a-z-]+)\/([a-z0-9-]+)\/(?:buytickets\/)?([A-Z0-9]{3,6})(?:[/?#]|$)/);
           if (!m) continue;
           const name = `${l.text} ${m[2].replace(/-/g, ' ')}`;
           if (theaterMatches(name, t)) candidates.push({ city: m[1], slug: m[2], cinemaCode: m[3], displayName: l.text || t });
